@@ -7,6 +7,7 @@ mod storage;
 mod ui;
 
 use std::{
+    env,
     net::{Ipv4Addr, SocketAddr},
     process::ExitCode,
     sync::{Arc, atomic::AtomicI64},
@@ -23,12 +24,13 @@ use crate::{
     api::ApiState, collector::Collector, config::Config, error::AppError, storage::Storage,
 };
 
+const SECRET_SAFE_DIRECTIVE: &str = "bollard=info";
 const ROUND_BUFFER: usize = 16;
 const ANOMALY_BUFFER: usize = 256;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = log_filter(env::var(EnvFilter::DEFAULT_ENV).ok().as_deref());
     tracing_subscriber::fmt().with_env_filter(filter).init();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
@@ -37,6 +39,13 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn log_filter(requested: Option<&str>) -> EnvFilter {
+    let directives = requested
+        .filter(|directives| !directives.trim().is_empty())
+        .unwrap_or("info");
+    EnvFilter::new(format!("{directives},{SECRET_SAFE_DIRECTIVE}"))
 }
 
 async fn run() -> Result<(), AppError> {
@@ -90,4 +99,18 @@ async fn run() -> Result<(), AppError> {
     collector_task.await?;
     retention_task.await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_client_never_logs_container_environments() {
+        for requested in [None, Some(""), Some("debug"), Some("trace,bollard=trace")] {
+            let filter = log_filter(requested).to_string();
+            assert!(filter.contains("bollard=info"), "{filter}");
+            assert!(!filter.contains("bollard=trace"), "{filter}");
+        }
+    }
 }
