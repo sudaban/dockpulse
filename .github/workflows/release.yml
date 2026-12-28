@@ -59,7 +59,7 @@ jobs:
         with:
           persist-credentials: false
       - run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Build and push
+      - name: Build
         run: |
           docker buildx build \
             --platform "linux/$ARCHITECTURE" \
@@ -69,7 +69,17 @@ jobs:
             --label "org.opencontainers.image.licenses=MIT" \
             --provenance=false \
             --tag "$IMAGE:$VERSION-$ARCHITECTURE" \
-            --push .
+            --load .
+      - name: Push with retries
+        run: |
+          for delay in 10 30 60 0; do
+            if docker push "$IMAGE:$VERSION-$ARCHITECTURE"; then
+              exit 0
+            fi
+            echo "::warning::Pushing the image failed"
+            sleep "$delay"
+          done
+          exit 1
 
   publish:
     name: Publish multi-platform image
