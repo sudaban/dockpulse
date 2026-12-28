@@ -21,6 +21,39 @@ const STATE_LABELS = {
   dead: "Dead",
   removing: "Being removed",
 };
+const PLOT_HEIGHT = 176;
+const PLOT_MARGIN = { top: 14, right: 12, bottom: 22, left: 68 };
+const TABLE_ROWS = 60;
+const EVERYWHERE = ["restart_loop", "unexpected_exit"];
+const PLOTS = [
+  {
+    title: "CPU",
+    series: [{ label: "CPU", field: "cpu", format: formatPercent }],
+    axis: formatAxisPercent,
+    ceiling: (peak) => niceCeiling(Math.max(peak, 1)),
+    kinds: ["cpu_spike", ...EVERYWHERE],
+    thresholdKind: "cpu_spike",
+  },
+  {
+    title: "Memory",
+    series: [{ label: "Memory", field: "memory", format: formatBytes }],
+    axis: formatBytes,
+    ceiling: binaryCeiling,
+    kinds: ["memory_spike", "memory_near_limit", ...EVERYWHERE],
+    thresholdKind: "memory_spike",
+    hasLimit: true,
+  },
+  {
+    title: "Network",
+    series: [
+      { label: "Received", field: "received", format: formatRate },
+      { label: "Sent", field: "sent", format: formatRate },
+    ],
+    axis: formatRate,
+    ceiling: (peak) => binaryCeiling(Math.max(peak, 1_024)),
+    kinds: EVERYWHERE,
+  },
+];
 
 const page = Object.fromEntries(
   [
@@ -382,6 +415,18 @@ function createSeverityIcon(severity) {
 }
 
 function createContainerLink(anomaly) {
+  if (state.containers.has(anomaly.container_id)) {
+    const link = create("button", {
+      type: "button",
+      className: "link",
+      textContent: anomaly.container_name,
+    });
+    link.addEventListener("click", () => {
+      openDetail(anomaly.container_id);
+      state.containers.get(anomaly.container_id)?.view.row.scrollIntoView({ block: "start" });
+    });
+    return link;
+  }
   return create("strong", { textContent: anomaly.container_name });
 }
 
@@ -470,6 +515,8 @@ function renderNotice() {
 
 function createRow(id) {
   const name = create("button", { type: "button", className: "link" });
+  name.setAttribute("aria-expanded", "false");
+  name.addEventListener("click", () => toggleDetail(id));
   const status = create("span", { className: "state" });
   const trace = create("td", { className: "trace" });
   const cells = ["cpu", "memory", "network", "restarts"].map((field) => {
@@ -497,6 +544,11 @@ function followPointer(element, margins) {
 function moveCursor(time) {
   state.cursor = time;
   scheduleRender(true);
+}
+
+function niceCeiling(peak) {
+  const magnitude = 10 ** Math.floor(Math.log10(peak));
+  return [1, 2, 5, 10].map((step) => step * magnitude).find((step) => step >= peak);
 }
 
 function timeTicks(count) {
@@ -679,6 +731,261 @@ function renderRows() {
   }
 }
 
+function binaryCeiling(peak) {
+  let unit = 1;
+  while (peak / unit >= 1_000) {
+    unit *= 1_024;
+  }
+  return niceCeiling(Math.max(peak / unit, 1)) * unit;
+}
+
+function formatAxisPercent(value) {
+  return `${Number(value.toFixed(2))}%`;
+}
+
+function toggleDetail(id) {
+  if (state.containers.get(id)?.view.detail) {
+    closeDetail(id);
+    history.replaceState(null, "", location.pathname);
+  } else {
+    openDetail(id);
+  }
+  scheduleRender();
+}
+
+function openFromAddress() {
+  const prefix = location.hash.slice(1);
+  const match = [...state.containers.keys()].find((id) => prefix && id.startsWith(prefix));
+  if (match) {
+    openDetail(match);
+  }
+}
+
+function openDetail(id) {
+  const container = state.containers.get(id);
+  if (!container || container.view.detail) {
+    return;
+  }
+  for (const [otherId, other] of state.containers) {
+    if (other.view.detail) {
+      closeDetail(otherId);
+    }
+  }
+  container.view.detail = createDetail(container);
+  container.view.name.setAttribute("aria-expanded", "true");
+  history.replaceState(null, "", `#${id.slice(0, 12)}`);
+  renderNow();
+}
+
+function closeDetail(id) {
+  const { view } = state.containers.get(id);
+  view.detail.row.remove();
+  view.detail = null;
+  view.name.setAttribute("aria-expanded", "false");
+}
+
+function createFact(label, value) {
+  return create(
+    "div",
+    {},
+    create("dt", { textContent: label }),
+    create("dd", { textContent: value }),
+  );
+}
+
+function createPlot(container, plot) {
+  const readings = plot.series.map(() => create("span"));
+  const captions = plot.series.map((series, index) =>
+    plot.series.length === 1
+      ? readings[index]
+      : create("span", { className: `key key-${index + 1}` }, `${series.label} `, readings[index]),
+  );
+  const canvas = create("div", { className: "canvas", tabIndex: 0 });
+  canvas.setAttribute("role", "img");
+  followPointer(canvas, () => PLOT_MARGIN);
+  canvas.addEventListener("keydown", (event) => stepCursor(event, container));
+  canvas.addEventListener("blur", () => moveCursor(null));
+  const figure = create(
+    "figure",
+    { className: "plot" },
+    create("figcaption", {}, create("strong", { textContent: plot.title }), ...captions),
+    canvas,
+  );
+  return { plot, figure, canvas, readings, cursorLine: null, toX: null };
+}
+
+function stepCursor(event, container) {
+  const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (event.key === "Escape") {
+    moveCursor(null);
+  } else if (direction && container.samples.length > 0) {
+    event.preventDefault();
+    const { samples } = container;
+    const current = state.cursor === null ? samples.at(-1) : sampleAt(container, state.cursor);
+    const index = current ? samples.indexOf(current) : samples.length - 1;
+    const next = Math.min(samples.length - 1, Math.max(0, index + direction));
+    moveCursor(samples[next].time);
+  }
+}
+
+function createDetail(container) {
+  const plots = PLOTS.map((plot) => createPlot(container, plot));
+  const table = create("div", { className: "samples-scroll", tabIndex: 0 });
+  const samples = create(
+    "details",
+    { className: "samples" },
+    create("summary", { textContent: "Show samples as a table" }),
+    table,
+  );
+  samples.addEventListener("toggle", () => scheduleRender());
+  const cell = create(
+    "td",
+    { colSpan: 6 },
+    create(
+      "dl",
+      { className: "facts" },
+      createFact("Image", container.image),
+      createFact("ID", container.id.slice(0, 12)),
+    ),
+    create("div", { className: "plots" }, ...plots.map(({ figure }) => figure)),
+    samples,
+  );
+  return { row: create("tr", { className: "detail" }, cell), plots, samples, table };
+}
+
+function plotReferences(container, plot, peak) {
+  const references = [];
+  const limit = container.samples.at(-1)?.limit;
+  if (plot.hasLimit && limit && peak >= limit / 2) {
+    references.push({ value: limit, label: `limit ${plot.axis(limit)}` });
+  }
+  const spike = openAnomalies().find(
+    (anomaly) => anomaly.container_id === container.id && anomaly.kind === plot.thresholdKind,
+  );
+  if (spike) {
+    const value = spike.threshold_value;
+    references.push({ value, label: `alert threshold ${plot.series[0].format(value)}` });
+  }
+  return references;
+}
+
+function renderPlot(container, view) {
+  const { plot, canvas } = view;
+  const width = canvas.clientWidth;
+  if (width === 0) {
+    return;
+  }
+  const { top, right, bottom, left } = PLOT_MARGIN;
+  const { samples } = container;
+  const baseline = PLOT_HEIGHT - bottom;
+  const values = plot.series.flatMap(({ field }) => samples.map((sample) => sample[field] ?? 0));
+  const peak = Math.max(0, ...values);
+  const references = plotReferences(container, plot, peak);
+  const ceiling = plot.ceiling(Math.max(peak, ...references.map(({ value }) => value)));
+  const toX = (time) => left + ((time - rangeStart()) / state.range) * (width - left - right);
+  const toY = (value) => baseline - (value / ceiling) * (baseline - top);
+  const horizontal = (value, className) =>
+    createSvg("line", {
+      class: className,
+      x1: left,
+      x2: width - right,
+      y1: toY(value),
+      y2: toY(value),
+    });
+  const text = (content, attributes) => {
+    const label = createSvg("text", attributes);
+    label.textContent = content;
+    return label;
+  };
+  const lines = plot.series.map(({ field }) => linePath(samples, field, toX, toY));
+  view.toX = toX;
+  view.cursorLine = createCursorLine(top, baseline);
+  canvas.setAttribute("aria-label", describePlot(container, plot, peak));
+  canvas.replaceChildren(
+    createSvg(
+      "svg",
+      { viewBox: `0 0 ${width} ${PLOT_HEIGHT}`, "aria-hidden": "true" },
+      ...[0, ceiling / 2, ceiling].flatMap((value) => [
+        horizontal(value, "gridline"),
+        text(plot.axis(value), { x: left - 8, y: toY(value) + 4, "text-anchor": "end" }),
+      ]),
+      ...timeTicks((width - left - right) / 80)
+        .filter((time) => toX(time) > left + 16 && toX(time) < width - right - 14)
+        .map((time) =>
+          text(formatClock(time), { x: toX(time), y: PLOT_HEIGHT - 6, "text-anchor": "middle" }),
+        ),
+      ...anomalySpans(container.id, plot.kinds, toX, top, baseline - top),
+      ...references.flatMap(({ value, label }) => [
+        horizontal(value, "reference"),
+        text(label, { x: left + 6, y: toY(value) + 14 }),
+      ]),
+      ...(lines.length === 1
+        ? [createSvg("path", { class: "area", d: toArea(lines[0], baseline) })]
+        : []),
+      ...lines.map((segments, index) =>
+        createSvg("path", { class: `line series-${index + 1}`, d: toLine(segments) }),
+      ),
+      view.cursorLine,
+    ),
+  );
+}
+
+function describePlot(container, plot, peak) {
+  const latest = container.samples.at(-1);
+  if (!latest) {
+    return `${plot.title}: no samples in this range`;
+  }
+  const readings = plot.series
+    .filter(({ field }) => latest[field] !== null)
+    .map(({ label, field, format }) => `${label} ${format(latest[field])}`);
+  return `${plot.title} of ${container.name}. Latest: ${readings.join(", ")}. Peak ${plot.axis(peak)}. Use the arrow keys to read earlier values.`;
+}
+
+function renderDetail(container) {
+  const { detail } = container.view;
+  if (!detail) {
+    return;
+  }
+  detail.plots.forEach((view) => renderPlot(container, view));
+  if (detail.samples.open) {
+    detail.table.replaceChildren(createSampleTable(container));
+  }
+}
+
+function createSampleTable(container) {
+  const columns = [
+    ["Time", ({ time }) => formatClock(time, true)],
+    ["CPU", ({ cpu }) => (cpu === null ? "–" : formatPercent(cpu))],
+    ["Memory", ({ memory }) => formatBytes(memory)],
+    ["Received", ({ received }) => (received === null ? "–" : formatRate(received))],
+    ["Sent", ({ sent }) => (sent === null ? "–" : formatRate(sent))],
+  ];
+  const heading = columns.map(([label]) => create("th", { scope: "col", textContent: label }));
+  const rows = container.samples
+    .slice(-TABLE_ROWS)
+    .reverse()
+    .map((sample) =>
+      create("tr", {}, ...columns.map(([, read]) => create("td", { textContent: read(sample) }))),
+    );
+  return create(
+    "table",
+    {},
+    create("thead", {}, create("tr", {}, ...heading)),
+    create("tbody", {}, ...rows),
+  );
+}
+
+function renderDetailReadings(container) {
+  const sample = visibleSample(container);
+  for (const view of container.view.detail?.plots ?? []) {
+    view.plot.series.forEach(({ field, format }, index) => {
+      const value = sample?.[field] ?? null;
+      setText(view.readings[index], value === null ? "–" : format(value));
+    });
+    placeCursor(view.cursorLine, view.toX);
+  }
+}
+
 function renderCursor() {
   const title =
     state.cursor === null
@@ -687,6 +994,7 @@ function renderCursor() {
   setText(page["trace-title"], title);
   for (const container of state.containers.values()) {
     renderReadings(container);
+    renderDetailReadings(container);
   }
 }
 
@@ -697,6 +1005,7 @@ function renderNow() {
   renderHistory();
   renderRows();
   renderTimeAxis();
+  state.containers.forEach(renderDetail);
   renderCursor();
 }
 
@@ -724,6 +1033,7 @@ document.querySelectorAll("input[name=range]").forEach((input) => {
     state.range = Number(input.value);
   }
 });
+addEventListener("hashchange", openFromAddress);
 new ResizeObserver(() => scheduleRender()).observe(page.containers);
 setInterval(() => scheduleRender(), CLOCK_INTERVAL);
 setInterval(checkHealth, HEALTH_CHECK_INTERVAL);

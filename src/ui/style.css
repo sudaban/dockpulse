@@ -363,6 +363,114 @@ section {
   padding: 0.5rem 0;
 }
 
+.recorder > tbody > .detail > td {
+  padding: 1rem 0 1.5rem;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 2rem;
+  margin: 0 0 1.25rem;
+}
+
+.facts div {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.facts dt {
+  color: var(--ink-soft);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.5rem;
+}
+
+.plot {
+  margin: 0;
+  min-width: 0;
+}
+
+.plot figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 1rem;
+  margin-bottom: 0.375rem;
+}
+
+.plot figcaption strong {
+  font-weight: 650;
+}
+
+.key::before {
+  display: inline-block;
+  width: 0.875rem;
+  height: 0.1875rem;
+  margin-right: 0.375rem;
+  border-radius: 2px;
+  background: var(--series-1);
+  content: "";
+  vertical-align: middle;
+}
+
+.key-2::before {
+  background: var(--series-2);
+}
+
+.canvas {
+  background: var(--raised);
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.canvas svg {
+  height: 11rem;
+}
+
+.canvas text {
+  fill: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
+.samples {
+  margin-top: 1.25rem;
+}
+
+.samples summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.samples-scroll {
+  max-height: 20rem;
+  margin-top: 0.75rem;
+  overflow: auto;
+}
+
+.samples table {
+  border-collapse: collapse;
+}
+
+.samples th,
+.samples td {
+  padding: 0.25rem 1.5rem 0.25rem 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.samples th {
+  color: var(--ink-soft);
+  font-weight: 500;
+}
 
 @media (max-width: 60rem) {
   .masthead {
