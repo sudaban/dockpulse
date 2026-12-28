@@ -13,6 +13,7 @@ services:
       DOCKPULSE_DB_PATH: /data/dockpulse.db
       DOCKPULSE_POLL_INTERVAL_SECS: "5"
       DOCKPULSE_RETENTION_DAYS: "7"
+      DOCKPULSE_WEBHOOK_URL: ${DOCKPULSE_WEBHOOK_URL:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - dockpulse-data:/data

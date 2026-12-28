@@ -18,6 +18,8 @@ pub enum AppError {
     UnsupportedSchema { found: u32, supported: u32 },
     #[error("docker error: {0}")]
     Docker(#[from] bollard::errors::Error),
+    #[error("could not set up notifications: {0}")]
+    NotificationClient(String),
     #[error("docker did not respond in time")]
     DockerTimeout,
     #[error("io error: {0}")]

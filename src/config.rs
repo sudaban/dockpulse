@@ -1,6 +1,6 @@
 use std::{env, ops::RangeInclusive, path::PathBuf, time::Duration};
 
-use crate::error::AppError;
+use crate::{error::AppError, notifier::Webhook};
 
 const DEFAULT_PORT: u64 = 8080;
 const DEFAULT_DB_PATH: &str = "/data/dockpulse.db";
@@ -14,6 +14,7 @@ pub struct Config {
     pub db_path: PathBuf,
     pub poll_interval: Duration,
     pub retention: Duration,
+    pub webhook: Option<Webhook>,
 }
 
 impl Config {
@@ -38,12 +39,18 @@ impl Config {
         let db_path = lookup("DOCKPULSE_DB_PATH")
             .filter(|path| !path.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_DB_PATH.to_owned());
+        let webhook = lookup("DOCKPULSE_WEBHOOK_URL")
+            .filter(|address| !address.trim().is_empty())
+            .map(|address| Webhook::parse(address.trim()))
+            .transpose()
+            .map_err(|problem| AppError::Config(format!("DOCKPULSE_WEBHOOK_URL {problem}")))?;
 
         Ok(Self {
             port: port as u16,
             db_path: PathBuf::from(db_path),
             poll_interval: Duration::from_secs(poll_interval_secs),
             retention: Duration::from_secs(retention_days * SECONDS_PER_DAY),
+            webhook,
         })
     }
 }
@@ -85,12 +92,26 @@ mod tests {
         assert_eq!(config.db_path, PathBuf::from("/data/dockpulse.db"));
         assert_eq!(config.poll_interval, Duration::from_secs(5));
         assert_eq!(config.retention, Duration::from_secs(7 * 86_400));
+        assert_eq!(config.webhook, None);
     }
 
     #[test]
     fn reads_overrides_and_ignores_blank_values() {
         assert_eq!(config_with("DOCKPULSE_PORT", " 9000 ").unwrap().port, 9000);
         assert_eq!(config_with("DOCKPULSE_PORT", "").unwrap().port, 8080);
+    }
+
+    #[test]
+    fn webhook_errors_do_not_reveal_the_address() {
+        assert!(
+            config_with("DOCKPULSE_WEBHOOK_URL", "")
+                .unwrap()
+                .webhook
+                .is_none()
+        );
+        let error = config_with("DOCKPULSE_WEBHOOK_URL", "htps://example.org/secret").unwrap_err();
+        assert!(error.to_string().contains("DOCKPULSE_WEBHOOK_URL"));
+        assert!(!error.to_string().contains("secret"));
     }
 
     #[test]

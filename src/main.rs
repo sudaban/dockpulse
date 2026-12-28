@@ -3,6 +3,7 @@ mod collector;
 mod config;
 mod detector;
 mod error;
+mod notifier;
 mod storage;
 mod ui;
 
@@ -21,7 +22,8 @@ use tokio::{
 use tracing_subscriber::EnvFilter;
 
 use crate::{
-    api::ApiState, collector::Collector, config::Config, error::AppError, storage::Storage,
+    api::ApiState, collector::Collector, config::Config, error::AppError, notifier::Notifier,
+    storage::Storage,
 };
 
 const SECRET_SAFE_DIRECTIVE: &str = "bollard=info";
@@ -63,6 +65,10 @@ async fn run() -> Result<(), AppError> {
         Arc::clone(&last_collection),
     )
     .await?;
+    let notifier = config
+        .webhook
+        .map(|webhook| Notifier::new(webhook, anomalies.subscribe()))
+        .transpose()?;
     let listener =
         TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, config.port))).await?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -74,6 +80,8 @@ async fn run() -> Result<(), AppError> {
         config.retention,
         shutdown.clone(),
     ));
+
+    let notifier_task = notifier.map(|notifier| tokio::spawn(notifier.run(shutdown.clone())));
 
     let app = api::router(ApiState {
         storage,
@@ -98,6 +106,9 @@ async fn run() -> Result<(), AppError> {
 
     collector_task.await?;
     retention_task.await?;
+    if let Some(task) = notifier_task {
+        task.await?;
+    }
     Ok(())
 }
 
