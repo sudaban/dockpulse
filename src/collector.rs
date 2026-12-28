@@ -108,7 +108,9 @@ impl Collector {
             collected_at,
             containers,
         });
-        self.storage.record_round(Arc::clone(&round)).await?;
+        self.storage
+            .record_round(Arc::clone(&round), Vec::new())
+            .await?;
         self.last_collection.store(collected_at, Ordering::Relaxed);
         tracing::debug!(
             containers = round.containers.len(),

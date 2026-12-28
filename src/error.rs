@@ -12,6 +12,10 @@ pub enum AppError {
     Config(String),
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
+    #[error(
+        "database schema version {found} is newer than the supported version {supported}; upgrade dockpulse or use another DOCKPULSE_DB_PATH"
+    )]
+    UnsupportedSchema { found: u32, supported: u32 },
     #[error("docker error: {0}")]
     Docker(#[from] bollard::errors::Error),
     #[error("docker did not respond in time")]

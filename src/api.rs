@@ -22,7 +22,7 @@ use tokio::sync::{
 
 use crate::{
     error::AppError,
-    storage::{CollectionRound, ContainerRecord, MetricRange, MetricSample, Storage, now_millis},
+    storage::{CollectionRound, ContainerRecord, MetricSample, Storage, TimeRange, now_millis},
 };
 
 const DEFAULT_LIMIT: u32 = 500;
@@ -53,8 +53,8 @@ struct MetricsQuery {
 }
 
 impl MetricsQuery {
-    fn into_range(self) -> Result<MetricRange, AppError> {
-        let range = MetricRange {
+    fn into_range(self) -> Result<TimeRange, AppError> {
+        let range = TimeRange {
             from: self.from.unwrap_or(0),
             to: self.to.unwrap_or(i64::MAX),
             limit: self.limit.unwrap_or(DEFAULT_LIMIT),
@@ -164,8 +164,8 @@ mod tests {
 
     async fn start_server() -> TestServer {
         let storage = Storage::open_in_memory().unwrap();
-        storage.record_round(round_at(1)).await.unwrap();
-        storage.record_round(round_at(2)).await.unwrap();
+        storage.record_round(round_at(1), vec![]).await.unwrap();
+        storage.record_round(round_at(2), vec![]).await.unwrap();
         let (rounds, _) = broadcast::channel(4);
         let (shutdown, shutdown_receiver) = watch::channel(false);
         let app = router(ApiState {
