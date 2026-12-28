@@ -1,6 +1,7 @@
 mod api;
 mod collector;
 mod config;
+mod detector;
 mod error;
 mod storage;
 
