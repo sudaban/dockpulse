@@ -1,12 +1,22 @@
+mod collector;
 mod config;
 mod error;
 mod storage;
 
-use std::process::ExitCode;
+use std::{
+    process::ExitCode,
+    sync::{Arc, atomic::AtomicI64},
+};
 
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::{broadcast, watch},
+};
 use tracing_subscriber::EnvFilter;
 
-use crate::{config::Config, error::AppError, storage::Storage};
+use crate::{collector::Collector, config::Config, error::AppError, storage::Storage};
+
+const ROUND_BUFFER: usize = 16;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -23,7 +33,36 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), AppError> {
     let config = Config::from_env()?;
-    tracing::info!(?config, "configuration loaded");
-    Storage::open(&config.db_path)?;
+    let storage = Storage::open(&config.db_path)?;
+    let (rounds, _) = broadcast::channel(ROUND_BUFFER);
+    let (shutdown_sender, shutdown) = watch::channel(false);
+    let last_collection = Arc::new(AtomicI64::new(0));
+
+    let collector = Collector::connect(
+        storage.clone(),
+        rounds.clone(),
+        Arc::clone(&last_collection),
+    )
+    .await?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+
+    let collector_task = tokio::spawn(collector.run(config.poll_interval, shutdown.clone()));
+    let retention_task = tokio::spawn(storage::run_retention(
+        storage.clone(),
+        config.retention,
+        shutdown.clone(),
+    ));
+
+    tracing::info!(db_path = %config.db_path.display(), "dockpulse started");
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
+    }
+    tracing::info!("shutting down");
+    shutdown_sender.send_replace(true);
+
+    collector_task.await?;
+    retention_task.await?;
     Ok(())
 }
