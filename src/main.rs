@@ -4,6 +4,7 @@ mod config;
 mod detector;
 mod error;
 mod storage;
+mod ui;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -72,7 +73,8 @@ async fn run() -> Result<(), AppError> {
         last_collection,
         poll_interval: config.poll_interval,
         shutdown,
-    });
+    })
+    .merge(ui::router());
     tracing::info!(port = config.port, db_path = %config.db_path.display(), "dockpulse started");
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {

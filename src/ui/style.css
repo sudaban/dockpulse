@@ -1,0 +1,455 @@
+:root {
+  color-scheme: light dark;
+  --surface: #f3f6f8;
+  --raised: #ffffff;
+  --ink: #14242e;
+  --ink-soft: #52646f;
+  --rule: #d5dde2;
+  --rule-faint: #e5ebee;
+  --series-1: #2a78d6;
+  --series-2: #d9730d;
+  --critical: #c92f33;
+  --warning: #e0a100;
+  --focus: #2a78d6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #17232b;
+    --raised: #1f2e38;
+    --ink: #e6eef2;
+    --ink-soft: #9fb1bc;
+    --rule: #344753;
+    --rule-faint: #263741;
+    --series-1: #3f93e8;
+    --series-2: #dd7630;
+    --critical: #f0605f;
+    --warning: #f2b632;
+    --focus: #7db8f2;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 90rem;
+  padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 4rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: 0.9375rem/1.45 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+  padding: 0;
+}
+
+h2 {
+  margin-bottom: 0.625rem;
+  font-size: 1.0625rem;
+  font-weight: 650;
+}
+
+ul {
+  list-style: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.masthead {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 0.25rem 1.5rem;
+  margin-bottom: 1.75rem;
+}
+
+.brand {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 650;
+}
+
+.brand svg {
+  width: 1.75rem;
+  fill: none;
+  stroke: var(--series-1);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+h1 {
+  font-size: clamp(1.5rem, 1.1rem + 1.8vw, 2.25rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.ranges {
+  display: flex;
+  margin: 0;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 0;
+}
+
+.ranges input {
+  position: absolute;
+  opacity: 0;
+}
+
+.ranges span {
+  display: block;
+  border-radius: 5px;
+  padding: 0.375rem 0.75rem;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.ranges input:checked + span {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.ranges input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.notice {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  margin-bottom: 1.5rem;
+  border-left: 4px solid var(--warning);
+  padding: 0.5rem 0.875rem;
+  background: var(--raised);
+}
+
+section {
+  margin-bottom: 2.25rem;
+}
+
+.problems li {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(8rem, 14rem) 1fr auto;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  border-top: 1px solid var(--rule);
+  padding: 0.625rem 0;
+}
+
+.severity {
+  align-self: center;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.critical {
+  --severity: var(--critical);
+}
+
+.warning {
+  --severity: var(--warning);
+}
+
+.severity path {
+  fill: var(--severity);
+}
+
+.link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.when {
+  color: var(--ink-soft);
+}
+
+.recorder {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.recorder > * > tr > th,
+.recorder > * > tr > td {
+  padding: 0.375rem 0.75rem;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.recorder > thead th {
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink-soft);
+  font-weight: 500;
+  vertical-align: bottom;
+}
+
+.recorder > tbody > tr {
+  border-bottom: 1px solid var(--rule);
+}
+
+.recorder > * > tr > th:first-child {
+  width: 17rem;
+  padding-left: 0;
+}
+
+.recorder > * > tr > .number {
+  width: 6.5rem;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.recorder > * > tr > .number:nth-child(4) {
+  width: 8.5rem;
+}
+
+.recorder > * > tr > .number:nth-child(5) {
+  width: 8.5rem;
+}
+
+.recorder > * > tr > .number:last-child {
+  width: 5.5rem;
+  padding-right: 0;
+}
+
+.recorder > tbody > tr > th {
+  max-width: 17rem;
+  font-weight: 400;
+}
+
+.recorder > * > tr > .trace,
+.recorder > * > tr > .trace-heading {
+  padding: 0;
+}
+
+.trace {
+  height: 3.5rem;
+  background: var(--raised);
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.trace svg,
+.plot svg {
+  display: block;
+  width: 100%;
+}
+
+.trace svg {
+  height: 3.5rem;
+}
+
+.time-axis {
+  position: relative;
+  height: 1.375rem;
+  font-size: 0.8125rem;
+}
+
+.time-axis span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.state {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.secondary {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.is-stopped .link {
+  color: var(--ink-soft);
+}
+
+.line {
+  fill: none;
+  stroke: var(--series-1);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.area {
+  fill: var(--series-1);
+  opacity: 0.12;
+}
+
+.series-2 {
+  stroke: var(--series-2);
+}
+
+.gridline {
+  stroke: var(--rule-faint);
+}
+
+.cursor {
+  stroke: var(--ink);
+  visibility: hidden;
+}
+
+.reference {
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.span {
+  fill: var(--severity);
+  opacity: 0.16;
+}
+
+.span-edge {
+  fill: var(--severity);
+}
+
+.empty {
+  padding: 2rem 0;
+  color: var(--ink-soft);
+}
+
+.history li {
+  display: grid;
+  grid-template-columns: 8rem minmax(8rem, 14rem) 1fr auto;
+  gap: 0.25rem 0.75rem;
+  border-top: 1px solid var(--rule-faint);
+  padding: 0.5rem 0;
+}
+
+
+@media (max-width: 60rem) {
+  .masthead {
+    grid-template-columns: 1fr;
+  }
+
+  .ranges {
+    justify-self: start;
+    margin-top: 0.75rem;
+  }
+
+  .problems li {
+    grid-template-columns: 1.25rem 1fr auto;
+  }
+
+  .problems .message {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+
+  .history li {
+    grid-template-columns: 1fr auto;
+  }
+
+  .history .message {
+    grid-column: 1 / -1;
+  }
+
+  .recorder,
+  .recorder > thead,
+  .recorder > thead > tr,
+  .recorder > tbody {
+    display: block;
+  }
+
+  .recorder > thead > tr > th {
+    display: none;
+  }
+
+  .recorder > thead > tr > .trace-heading {
+    position: sticky;
+    top: 0;
+    display: block;
+  }
+
+  .recorder > tbody > tr {
+    display: grid;
+    grid-template-columns: 4rem 1fr 1fr;
+    gap: 0.5rem 1rem;
+    padding: 0.875rem 0;
+  }
+
+  .recorder > tbody > tr > th,
+  .recorder > tbody > tr > td {
+    padding: 0;
+  }
+
+  .recorder > tbody > tr > th,
+  .recorder > tbody > tr > .trace,
+  .recorder > tbody > .detail > td {
+    grid-column: 1 / -1;
+    width: auto;
+  }
+
+  .recorder > tbody > tr > .number:nth-child(n) {
+    width: auto;
+    text-align: left;
+  }
+
+  .recorder > tbody > tr > .number:last-child {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .line,
+  .cursor {
+    stroke: CanvasText;
+  }
+
+  .series-2 {
+    stroke-dasharray: 2 4;
+  }
+
+  .span,
+  .span-edge,
+  .severity path {
+    fill: Highlight;
+  }
+}

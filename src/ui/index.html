@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>dockpulse</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232a78d6'/%3E%3Cpath d='M5 18h6l3-9 5 15 3-6h5' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <p class="brand">
+      <svg viewBox="0 0 28 20" aria-hidden="true"><path d="M1 11h6l3-9 6 16 3-7h8"/></svg>
+      dockpulse
+    </p>
+    <h1 id="summary">Connecting</h1>
+    <fieldset class="ranges">
+      <legend class="visually-hidden">Time range</legend>
+      <label><input type="radio" name="range" value="900000" checked><span>15 minutes</span></label>
+      <label><input type="radio" name="range" value="3600000"><span>1 hour</span></label>
+    </fieldset>
+  </header>
+  <p id="notice" class="notice" role="status" hidden></p>
+  <main>
+    <section id="problems" aria-labelledby="problems-title" hidden>
+      <h2 id="problems-title">Needs attention</h2>
+      <ul id="problem-list" class="problems"></ul>
+    </section>
+    <section aria-labelledby="containers-title">
+      <h2 id="containers-title" class="visually-hidden">Containers</h2>
+      <table id="containers" class="recorder">
+        <thead>
+          <tr>
+            <th scope="col">Container</th>
+            <th scope="col" class="trace-heading"><span id="trace-title">CPU</span><div id="time-axis" class="time-axis" aria-hidden="true"></div></th>
+            <th scope="col" class="number">CPU</th>
+            <th scope="col" class="number">Memory</th>
+            <th scope="col" class="number">Network</th>
+            <th scope="col" class="number">Restarts</th>
+          </tr>
+        </thead>
+        <tbody id="container-rows"></tbody>
+      </table>
+      <p id="empty" class="empty" hidden>No containers on this host yet. Start one and it shows up here at the next collection.</p>
+    </section>
+    <section id="history" aria-labelledby="history-title" hidden>
+      <h2 id="history-title">Recently resolved</h2>
+      <ul id="history-list" class="history"></ul>
+    </section>
+  </main>
+  <noscript><p class="notice">This page needs JavaScript. The same data is available from <a href="/api/containers">/api/containers</a>.</p></noscript>
+</body>
+</html>
