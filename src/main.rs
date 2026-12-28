@@ -23,6 +23,7 @@ use crate::{
 };
 
 const ROUND_BUFFER: usize = 16;
+const ANOMALY_BUFFER: usize = 256;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -41,12 +42,14 @@ async fn run() -> Result<(), AppError> {
     let config = Config::from_env()?;
     let storage = Storage::open(&config.db_path)?;
     let (rounds, _) = broadcast::channel(ROUND_BUFFER);
+    let (anomalies, _) = broadcast::channel(ANOMALY_BUFFER);
     let (shutdown_sender, shutdown) = watch::channel(false);
     let last_collection = Arc::new(AtomicI64::new(0));
 
     let collector = Collector::connect(
         storage.clone(),
         rounds.clone(),
+        anomalies,
         Arc::clone(&last_collection),
     )
     .await?;

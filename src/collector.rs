@@ -10,7 +10,9 @@ use std::{
 
 use bollard::{
     Docker,
-    models::{ContainerMemoryStats, ContainerStatsResponse, ContainerSummary},
+    models::{
+        ContainerInspectResponse, ContainerMemoryStats, ContainerStatsResponse, ContainerSummary,
+    },
     query_parameters::{
         InspectContainerOptions, ListContainersOptionsBuilder, StatsOptionsBuilder,
     },
@@ -22,8 +24,11 @@ use tokio::{
 };
 
 use crate::{
+    detector::{Detector, ExitStatus, HISTORY_WINDOW_MILLIS},
     error::AppError,
-    storage::{CollectionRound, ContainerSnapshot, MetricSample, Storage, now_millis},
+    storage::{
+        AnomalyRecord, CollectionRound, ContainerSnapshot, MetricSample, Storage, now_millis,
+    },
 };
 
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,18 +41,27 @@ struct CpuReading {
     online_cpus: u32,
 }
 
+struct Observation {
+    snapshot: ContainerSnapshot,
+    cpu_reading: Option<CpuReading>,
+    exit: Option<ExitStatus>,
+}
+
 pub struct Collector {
     docker: Docker,
     storage: Storage,
     rounds: broadcast::Sender<Arc<CollectionRound>>,
+    anomalies: broadcast::Sender<Arc<AnomalyRecord>>,
     last_collection: Arc<AtomicI64>,
     previous_cpu: HashMap<String, CpuReading>,
+    detector: Option<Detector>,
 }
 
 impl Collector {
     pub async fn connect(
         storage: Storage,
         rounds: broadcast::Sender<Arc<CollectionRound>>,
+        anomalies: broadcast::Sender<Arc<AnomalyRecord>>,
         last_collection: Arc<AtomicI64>,
     ) -> Result<Self, AppError> {
         let client = Docker::connect_with_unix_defaults()?;
@@ -56,8 +70,10 @@ impl Collector {
             docker,
             storage,
             rounds,
+            anomalies,
             last_collection,
             previous_cpu: HashMap::new(),
+            detector: None,
         })
     }
 
@@ -96,11 +112,16 @@ impl Collector {
 
         let mut current_cpu = HashMap::with_capacity(observations.len());
         let mut containers = Vec::with_capacity(observations.len());
-        for (snapshot, reading) in observations {
-            if let Some(reading) = reading {
-                current_cpu.insert(snapshot.id.clone(), reading);
+        let mut exits = HashMap::new();
+        for observation in observations {
+            let id = &observation.snapshot.id;
+            if let Some(reading) = observation.cpu_reading {
+                current_cpu.insert(id.clone(), reading);
             }
-            containers.push(snapshot);
+            if let Some(exit) = observation.exit {
+                exits.insert(id.clone(), exit);
+            }
+            containers.push(observation.snapshot);
         }
         self.previous_cpu = current_cpu;
 
@@ -108,16 +129,46 @@ impl Collector {
             collected_at,
             containers,
         });
-        self.storage
-            .record_round(Arc::clone(&round), Vec::new())
+        let mut detector = match self.detector.take() {
+            Some(detector) => detector,
+            None => self.restore_detector(collected_at).await?,
+        };
+        let changes = detector.evaluate(&round, &exits);
+        let transitions = self
+            .storage
+            .record_round(Arc::clone(&round), changes)
             .await?;
+        self.detector = Some(detector);
         self.last_collection.store(collected_at, Ordering::Relaxed);
         tracing::debug!(
             containers = round.containers.len(),
             "collection round stored"
         );
         let _ = self.rounds.send(round);
+        for anomaly in transitions {
+            log_transition(&anomaly);
+            let _ = self.anomalies.send(Arc::new(anomaly));
+        }
         Ok(())
+    }
+
+    async fn restore_detector(&self, now: i64) -> Result<Detector, AppError> {
+        let history = self
+            .storage
+            .load_history(now - HISTORY_WINDOW_MILLIS)
+            .await?;
+        Ok(Detector::from_history(&history, now))
+    }
+}
+
+fn log_transition(anomaly: &AnomalyRecord) {
+    let container = anomaly.container_name.as_str();
+    let kind = anomaly.kind.as_str();
+    let message = anomaly.message.as_str();
+    if anomaly.resolved_at.is_some() {
+        tracing::info!(container, kind, "anomaly resolved: {message}");
+    } else {
+        tracing::warn!(container, kind, "anomaly detected: {message}");
     }
 }
 
@@ -135,24 +186,32 @@ async fn observe_container(
     previous_cpu: &HashMap<String, CpuReading>,
     summary: ContainerSummary,
     collected_at: i64,
-) -> Option<(ContainerSnapshot, Option<CpuReading>)> {
-    let mut snapshot = describe_container(summary)?;
-    match fetch_restart_count(docker, &snapshot.id).await {
-        Ok(restart_count) => snapshot.restart_count = Some(restart_count),
+) -> Option<Observation> {
+    let mut observation = Observation {
+        snapshot: describe_container(summary)?,
+        cpu_reading: None,
+        exit: None,
+    };
+    let snapshot = &mut observation.snapshot;
+    match inspect(docker, &snapshot.id).await {
+        Ok(details) => {
+            snapshot.restart_count = Some(details.restart_count.unwrap_or_default());
+            observation.exit = read_exit(&details);
+        }
         Err(error) => {
             tracing::warn!(container = %snapshot.name, %error, "container inspect failed");
-            return Some((snapshot, None));
+            return Some(observation);
         }
     }
     if !matches!(snapshot.state.as_str(), "running" | "paused") {
-        return Some((snapshot, None));
+        return Some(observation);
     }
     match fetch_stats(docker, &snapshot.id).await {
         Ok(Some(stats)) => {
-            let reading = read_cpu(&stats);
+            observation.cpu_reading = read_cpu(&stats);
             let cpu_percent = previous_cpu
                 .get(&snapshot.id)
-                .zip(reading.as_ref())
+                .zip(observation.cpu_reading.as_ref())
                 .and_then(|(previous, current)| cpu_percent(previous, current));
             snapshot.metrics = build_sample(
                 &stats,
@@ -160,14 +219,13 @@ async fn observe_container(
                 snapshot.restart_count.unwrap_or_default(),
                 collected_at,
             );
-            Some((snapshot, reading))
         }
-        Ok(None) => Some((snapshot, None)),
+        Ok(None) => {}
         Err(error) => {
             tracing::warn!(container = %snapshot.name, %error, "container stats failed");
-            Some((snapshot, None))
         }
     }
+    Some(observation)
 }
 
 fn describe_container(summary: ContainerSummary) -> Option<ContainerSnapshot> {
@@ -191,10 +249,19 @@ fn describe_container(summary: ContainerSummary) -> Option<ContainerSnapshot> {
     })
 }
 
-async fn fetch_restart_count(docker: &Docker, id: &str) -> Result<i64, AppError> {
-    let details =
-        with_timeout(docker.inspect_container(id, None::<InspectContainerOptions>)).await?;
-    Ok(details.restart_count.unwrap_or_default())
+async fn inspect(docker: &Docker, id: &str) -> Result<ContainerInspectResponse, AppError> {
+    with_timeout(docker.inspect_container(id, None::<InspectContainerOptions>)).await
+}
+
+fn read_exit(details: &ContainerInspectResponse) -> Option<ExitStatus> {
+    let state = details.state.as_ref()?;
+    if state.running.unwrap_or_default() {
+        return None;
+    }
+    Some(ExitStatus {
+        code: state.exit_code?,
+        oom_killed: state.oom_killed.unwrap_or_default(),
+    })
 }
 
 async fn fetch_stats(
@@ -286,7 +353,7 @@ fn to_signed(value: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bollard::models::ContainerNetworkStats;
+    use bollard::models::{ContainerNetworkStats, ContainerState};
 
     fn reading(container_total: u64, system_total: u64) -> CpuReading {
         CpuReading {
@@ -311,6 +378,25 @@ mod tests {
             cpu_percent(&reading(100, 1_000), &reading(200, 1_000)),
             None
         );
+    }
+
+    #[test]
+    fn reads_exit_status_only_from_stopped_containers() {
+        let details = |running| ContainerInspectResponse {
+            state: Some(ContainerState {
+                running: Some(running),
+                exit_code: Some(137),
+                oom_killed: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let stopped = ExitStatus {
+            code: 137,
+            oom_killed: true,
+        };
+        assert_eq!(read_exit(&details(false)), Some(stopped));
+        assert_eq!(read_exit(&details(true)), None);
     }
 
     #[test]
