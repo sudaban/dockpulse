@@ -1,6 +1,6 @@
 # dockpulse
 
-dockpulse watches the containers on a Docker host, keeps a week of metrics in SQLite, and flags the ones that are misbehaving. It is a single Rust binary with a built-in web page and an HTTP API. There is nothing to configure and no agent, time-series database or message broker to run next to it.
+dockpulse watches the containers on a Docker host, keeps a week of metrics in SQLite, and tells you when one is misbehaving. It is a single Rust binary with a built-in web page and an HTTP API. There is nothing to configure and no agent, time-series database or message broker to run next to it.
 
 It is meant for one machine: a home server, a VPS, a small production box. If you already run Prometheus and Grafana, you probably don't need it.
 
@@ -8,8 +8,6 @@ It is meant for one machine: a home server, a VPS, a small production box. If yo
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
   <img src="docs/screenshot-light.png" alt="The dockpulse page: open problems at the top, then one row per container with a CPU trace on a shared time axis">
 </picture>
-
-> **Status:** early. There are no notifications yet, so you have to look at the page, the API or the logs.
 
 ## Quick start
 
@@ -70,6 +68,35 @@ Some behavior worth knowing:
 - A spike that lasts an hour is treated as the new normal. It is marked resolved and the baseline starts over, even if usage never dropped.
 - Thresholds are fixed in the code for now.
 
+## Notifications
+
+Set `DOCKPULSE_WEBHOOK_URL` to get a message when an anomaly opens and another when it is resolved. Put it in a file named `.env` next to `docker-compose.yml`, then run `docker compose up -d` again:
+
+```sh
+DOCKPULSE_WEBHOOK_URL=https://ntfy.sh/pick-a-long-random-topic
+```
+
+The message format follows from the address:
+
+| Address | Format |
+|---|---|
+| `https://discord.com/api/webhooks/...` | Discord embed |
+| `https://hooks.slack.com/...` | Slack message |
+| `https://ntfy.sh/...` or a host starting with `ntfy.` | ntfy, with high priority for critical anomalies |
+| `ntfy+http://192.168.1.5:8080/my-topic` | ntfy on any other host. The `ntfy+` prefix is removed before sending |
+| Anything else | The anomaly as JSON, in the same shape as the API |
+
+To check that it works, start a container that fails:
+
+```sh
+docker run --name notify-test alpine sh -c "sleep 10; exit 1"
+docker rm notify-test
+```
+
+The first command triggers an `unexpected_exit` message within a few seconds of the exit. Removing the container resolves it.
+
+If the webhook is unreachable or overloaded, dockpulse tries three more times over about 40 seconds and then logs an error. Pending messages are not kept across a restart.
+
 ## API
 
 All timestamps are Unix epoch milliseconds in UTC. Rejected requests return `{"error": "..."}`.
@@ -103,6 +130,7 @@ The defaults are fine for most hosts. To change them, edit the environment in `d
 | `DOCKPULSE_DB_PATH` | `/data/dockpulse.db` | SQLite file |
 | `DOCKPULSE_POLL_INTERVAL_SECS` | `5` | Seconds between collections |
 | `DOCKPULSE_RETENTION_DAYS` | `7` | Days to keep metrics and resolved anomalies |
+| `DOCKPULSE_WEBHOOK_URL` | empty | Where to send notifications. Empty turns them off |
 | `RUST_LOG` | `info` | Log level |
 
 ## Resource usage
@@ -113,7 +141,7 @@ Measured with 13 running containers (11 idle ones and two dockpulse instances), 
 |---|---|
 | CPU | 0.17% of one core |
 | Memory | 8.1 MiB |
-| Image size | 51 MB |
+| Image size | 58 MB |
 | Disk | about 8 MB per running container at 7 days of retention |
 
 CPU and memory come from one 40-second run on WSL2, read from the container's cgroup. Disk is measured on a generated database with a full week of samples. Expect CPU to grow with the number of containers, since each one costs up to two Docker API calls per collection.
@@ -145,6 +173,7 @@ Outside Compose, dockpulse listens on all interfaces. The tests don't need Docke
 | `src/collector.rs` | Talks to Docker and turns responses into samples |
 | `src/detector.rs` | Anomaly rules, with no Docker or SQLite calls, so they can be tested on simulated time |
 | `src/storage.rs` | SQLite schema, migrations, queries and retention |
+| `src/notifier.rs` | Webhook messages, formats and retries |
 | `src/api.rs` | HTTP routes and the event stream |
 | `src/ui.rs`, `src/ui/` | The web page, in plain HTML, CSS and JavaScript with no build step |
 
