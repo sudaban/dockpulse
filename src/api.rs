@@ -22,7 +22,10 @@ use tokio::sync::{
 
 use crate::{
     error::AppError,
-    storage::{CollectionRound, ContainerRecord, MetricSample, Storage, TimeRange, now_millis},
+    storage::{
+        AnomalyFilter, AnomalyRecord, CollectionRound, ContainerRecord, MetricSample, Storage,
+        TimeRange, now_millis,
+    },
 };
 
 const DEFAULT_LIMIT: u32 = 500;
@@ -34,6 +37,7 @@ const COLLECTION_GRACE: Duration = Duration::from_secs(30);
 pub struct ApiState {
     pub storage: Storage,
     pub rounds: broadcast::Sender<Arc<CollectionRound>>,
+    pub anomalies: broadcast::Sender<Arc<AnomalyRecord>>,
     pub last_collection: Arc<AtomicI64>,
     pub poll_interval: Duration,
     pub shutdown: watch::Receiver<bool>,
@@ -52,25 +56,59 @@ struct MetricsQuery {
     to: Option<i64>,
 }
 
-impl MetricsQuery {
-    fn into_range(self) -> Result<TimeRange, AppError> {
-        let range = TimeRange {
-            from: self.from.unwrap_or(0),
-            to: self.to.unwrap_or(i64::MAX),
-            limit: self.limit.unwrap_or(DEFAULT_LIMIT),
-        };
-        if !(1..=MAX_LIMIT).contains(&range.limit) {
-            return Err(AppError::BadRequest(format!(
-                "limit must be between 1 and {MAX_LIMIT}"
-            )));
-        }
-        if range.from > range.to {
-            return Err(AppError::BadRequest(
-                "from must not be greater than to".to_owned(),
-            ));
-        }
-        Ok(range)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AnomalyStatus {
+    Open,
+    Resolved,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnomaliesQuery {
+    status: Option<AnomalyStatus>,
+    container: Option<String>,
+    limit: Option<u32>,
+    from: Option<i64>,
+    to: Option<i64>,
+}
+
+struct Subscription {
+    rounds: broadcast::Receiver<Arc<CollectionRound>>,
+    anomalies: broadcast::Receiver<Arc<AnomalyRecord>>,
+    shutdown: watch::Receiver<bool>,
+}
+
+fn build_range(
+    limit: Option<u32>,
+    from: Option<i64>,
+    to: Option<i64>,
+) -> Result<TimeRange, AppError> {
+    let range = TimeRange {
+        from: from.unwrap_or(0),
+        to: to.unwrap_or(i64::MAX),
+        limit: limit.unwrap_or(DEFAULT_LIMIT),
+    };
+    if !(1..=MAX_LIMIT).contains(&range.limit) {
+        return Err(AppError::BadRequest(format!(
+            "limit must be between 1 and {MAX_LIMIT}"
+        )));
     }
+    if range.from > range.to {
+        return Err(AppError::BadRequest(
+            "from must not be greater than to".to_owned(),
+        ));
+    }
+    Ok(range)
+}
+
+fn accept_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, AppError> {
+    query
+        .map(|Query(query)| query)
+        .map_err(|rejection| AppError::BadRequest(rejection.body_text()))
+}
+
+fn container_not_found() -> AppError {
+    AppError::NotFound("container not found".to_owned())
 }
 
 pub fn router(state: ApiState) -> Router {
@@ -78,7 +116,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/health", get(health))
         .route("/api/containers", get(list_containers))
         .route("/api/containers/{id}/metrics", get(container_metrics))
-        .route("/api/stream", get(stream_rounds))
+        .route("/api/anomalies", get(list_anomalies))
+        .route("/api/stream", get(stream_events))
         .with_state(state)
 }
 
@@ -104,42 +143,76 @@ async fn container_metrics(
     Path(id): Path<String>,
     query: Result<Query<MetricsQuery>, QueryRejection>,
 ) -> Result<Json<Vec<MetricSample>>, AppError> {
-    let Query(query) = query.map_err(|rejection| AppError::BadRequest(rejection.body_text()))?;
-    let range = query.into_range()?;
+    let query = accept_query(query)?;
+    let range = build_range(query.limit, query.from, query.to)?;
     state
         .storage
         .find_metrics(id, range)
         .await?
         .map(Json)
-        .ok_or_else(|| AppError::NotFound("container not found".to_owned()))
+        .ok_or_else(container_not_found)
 }
 
-async fn stream_rounds(
+async fn list_anomalies(
+    State(state): State<ApiState>,
+    query: Result<Query<AnomaliesQuery>, QueryRejection>,
+) -> Result<Json<Vec<AnomalyRecord>>, AppError> {
+    let query = accept_query(query)?;
+    let range = build_range(query.limit, query.from, query.to)?;
+    let filter = AnomalyFilter {
+        container_id: query.container,
+        is_open: query.status.map(|status| status == AnomalyStatus::Open),
+    };
+    state
+        .storage
+        .list_anomalies(filter, range)
+        .await?
+        .map(Json)
+        .ok_or_else(container_not_found)
+}
+
+async fn stream_events(
     State(state): State<ApiState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let subscription = (state.rounds.subscribe(), state.shutdown);
-    let events = stream::unfold(subscription, |(mut rounds, mut shutdown)| async move {
-        let round = tokio::select! {
-            _ = shutdown.wait_for(|stopping| *stopping) => None,
-            round = next_round(&mut rounds) => round,
-        }?;
-        let event = Event::default()
-            .event("metrics")
-            .json_data(&*round)
-            .unwrap_or_else(|error| Event::default().event("error").data(error.to_string()));
-        Some((Ok(event), (rounds, shutdown)))
+    let subscription = Subscription {
+        rounds: state.rounds.subscribe(),
+        anomalies: state.anomalies.subscribe(),
+        shutdown: state.shutdown,
+    };
+    let events = stream::unfold(subscription, |mut subscription| async move {
+        let event = subscription.next_event().await?;
+        Some((Ok(event), subscription))
     });
     Sse::new(events).keep_alive(KeepAlive::default())
 }
 
-async fn next_round(
-    rounds: &mut broadcast::Receiver<Arc<CollectionRound>>,
-) -> Option<Arc<CollectionRound>> {
+impl Subscription {
+    async fn next_event(&mut self) -> Option<Event> {
+        tokio::select! {
+            _ = self.shutdown.wait_for(|stopping| *stopping) => None,
+            round = receive_latest(&mut self.rounds) => {
+                round.map(|round| json_event("metrics", &*round))
+            }
+            anomaly = receive_latest(&mut self.anomalies) => {
+                anomaly.map(|anomaly| json_event("anomaly", &*anomaly))
+            }
+        }
+    }
+}
+
+fn json_event(name: &str, payload: &impl Serialize) -> Event {
+    Event::default()
+        .event(name)
+        .json_data(payload)
+        .unwrap_or_else(|error| Event::default().event("error").data(error.to_string()))
+}
+
+async fn receive_latest<T: Clone>(receiver: &mut broadcast::Receiver<T>) -> Option<T> {
     loop {
-        match rounds.recv().await {
-            Ok(round) => return Some(round),
+        match receiver.recv().await {
+            Ok(message) => return Some(message),
             Err(RecvError::Lagged(skipped)) => {
-                tracing::debug!(skipped, "slow stream client skipped rounds");
+                tracing::debug!(skipped, "slow stream client skipped events");
             }
             Err(RecvError::Closed) => return None,
         }
@@ -154,11 +227,13 @@ mod tests {
     };
 
     use super::*;
-    use crate::storage::tests::{CONTAINER_ID, round_at};
+    use crate::storage::tests::{CONTAINER_ID, open_at, round_at};
 
     struct TestServer {
         address: SocketAddr,
+        storage: Storage,
         rounds: broadcast::Sender<Arc<CollectionRound>>,
+        anomalies: broadcast::Sender<Arc<AnomalyRecord>>,
         shutdown: watch::Sender<bool>,
     }
 
@@ -167,10 +242,12 @@ mod tests {
         storage.record_round(round_at(1), vec![]).await.unwrap();
         storage.record_round(round_at(2), vec![]).await.unwrap();
         let (rounds, _) = broadcast::channel(4);
+        let (anomalies, _) = broadcast::channel(4);
         let (shutdown, shutdown_receiver) = watch::channel(false);
         let app = router(ApiState {
-            storage,
+            storage: storage.clone(),
             rounds: rounds.clone(),
+            anomalies: anomalies.clone(),
             last_collection: Arc::new(AtomicI64::new(0)),
             poll_interval: Duration::from_secs(5),
             shutdown: shutdown_receiver,
@@ -180,7 +257,9 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await });
         TestServer {
             address,
+            storage,
             rounds,
+            anomalies,
             shutdown,
         }
     }
@@ -233,18 +312,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streams_rounds_until_shutdown() {
+    async fn filters_anomalies() {
+        let server = start_server().await;
+        let recorded = server.storage.record_round(round_at(3), vec![open_at(3)]);
+        assert_eq!(recorded.await.unwrap().len(), 1);
+        let fetch = |query: &str| request(server.address, format!("/api/anomalies{query}"));
+        assert!(fetch("").await.contains(r#""kind":"cpu_spike""#));
+        let open = fetch(&format!("?status=open&container={CONTAINER_ID}")).await;
+        assert!(open.contains(r#""resolved_at":null"#));
+        assert!(fetch("?status=resolved").await.ends_with("[]"));
+        assert!(fetch("?from=4").await.ends_with("[]"));
+        assert!(fetch("?status=unknown").await.starts_with("HTTP/1.1 400"));
+        assert!(
+            fetch("?container=missing")
+                .await
+                .starts_with("HTTP/1.1 404")
+        );
+    }
+
+    #[tokio::test]
+    async fn streams_rounds_and_anomalies_until_shutdown() {
         let server = start_server().await;
         let response = tokio::spawn(request(server.address, "/api/stream".into()));
-        while server.rounds.receiver_count() == 0 {
+        while server.anomalies.receiver_count() == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         server.rounds.send(round_at(7)).unwrap();
+        let opened = server
+            .storage
+            .record_round(round_at(7), vec![open_at(7)])
+            .await
+            .unwrap()
+            .remove(0);
+        server.anomalies.send(Arc::new(opened)).unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         server.shutdown.send_replace(true);
         let response = response.await.unwrap();
         assert!(response.contains("text/event-stream"));
         assert!(response.contains("event: metrics"));
         assert!(response.contains(r#""collected_at":7"#));
+        assert!(response.contains("event: anomaly"));
     }
 }

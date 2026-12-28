@@ -49,7 +49,7 @@ async fn run() -> Result<(), AppError> {
     let collector = Collector::connect(
         storage.clone(),
         rounds.clone(),
-        anomalies,
+        anomalies.clone(),
         Arc::clone(&last_collection),
     )
     .await?;
@@ -68,6 +68,7 @@ async fn run() -> Result<(), AppError> {
     let app = api::router(ApiState {
         storage,
         rounds,
+        anomalies,
         last_collection,
         poll_interval: config.poll_interval,
         shutdown,
