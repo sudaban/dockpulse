@@ -1,4 +1,4 @@
-FROM rust:1-slim-trixie AS builder
+FROM rust:1-alpine AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
@@ -8,7 +8,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp target/release/dockpulse /usr/local/bin/dockpulse \
     && mkdir /data
 
-FROM gcr.io/distroless/cc-debian13
+FROM gcr.io/distroless/static-debian13
 COPY --from=builder /usr/local/bin/dockpulse /usr/local/bin/dockpulse
 COPY --from=builder --chown=65532:65532 /data /data
 VOLUME /data
