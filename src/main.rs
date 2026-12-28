@@ -1,20 +1,25 @@
+mod api;
 mod collector;
 mod config;
 mod error;
 mod storage;
 
 use std::{
+    net::{Ipv4Addr, SocketAddr},
     process::ExitCode,
     sync::{Arc, atomic::AtomicI64},
 };
 
 use tokio::{
+    net::TcpListener,
     signal::unix::{SignalKind, signal},
     sync::{broadcast, watch},
 };
 use tracing_subscriber::EnvFilter;
 
-use crate::{collector::Collector, config::Config, error::AppError, storage::Storage};
+use crate::{
+    api::ApiState, collector::Collector, config::Config, error::AppError, storage::Storage,
+};
 
 const ROUND_BUFFER: usize = 16;
 
@@ -44,6 +49,8 @@ async fn run() -> Result<(), AppError> {
         Arc::clone(&last_collection),
     )
     .await?;
+    let listener =
+        TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, config.port))).await?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
 
@@ -54,13 +61,24 @@ async fn run() -> Result<(), AppError> {
         shutdown.clone(),
     ));
 
-    tracing::info!(db_path = %config.db_path.display(), "dockpulse started");
-    tokio::select! {
-        _ = interrupt.recv() => {}
-        _ = terminate.recv() => {}
-    }
-    tracing::info!("shutting down");
-    shutdown_sender.send_replace(true);
+    let app = api::router(ApiState {
+        storage,
+        rounds,
+        last_collection,
+        poll_interval: config.poll_interval,
+        shutdown,
+    });
+    tracing::info!(port = config.port, db_path = %config.db_path.display(), "dockpulse started");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+            tracing::info!("shutting down");
+            shutdown_sender.send_replace(true);
+        })
+        .await?;
 
     collector_task.await?;
     retention_task.await?;
