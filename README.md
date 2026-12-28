@@ -126,6 +126,7 @@ The defaults are fine for most hosts. To change them, edit the environment in `d
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker address. `tcp://host:port` works without TLS, meant for a socket proxy |
 | `DOCKPULSE_PORT` | `8080` | HTTP port. Under Compose, change the `ports` mapping to match |
 | `DOCKPULSE_DB_PATH` | `/data/dockpulse.db` | SQLite file |
 | `DOCKPULSE_POLL_INTERVAL_SECS` | `5` | Seconds between collections |
@@ -148,11 +149,33 @@ CPU and memory come from one 40-second run on WSL2, read from the container's cg
 
 ## Security
 
-**Access to the Docker socket is close to root access on the host.** The Compose file mounts it with `:ro`, but that only protects the socket file. It does not stop a process from sending write requests to the Docker API. dockpulse only makes read calls: list, inspect and stats. If you want that enforced, put a filtering socket proxy in between.
+**Access to the Docker socket is close to root access on the host.** The default Compose file mounts it with `:ro`, but that only protects the socket file. It does not stop a process from sending write requests to the Docker API. dockpulse only makes read calls: list, inspect and stats. If you want that enforced rather than promised, use the hardened setup.
 
-The page and the API have no authentication. Compose publishes it on `127.0.0.1` only. Put a reverse proxy with authentication in front of it before exposing it any further.
+The page and the API have no authentication. Compose publishes them on `127.0.0.1` only. Put a reverse proxy with authentication in front before exposing them any further.
 
-The process runs as root inside its container because the group that owns the Docker socket differs from host to host. The image is distroless and has no shell.
+In the default setup the process runs as root inside its container, because the group that owns the Docker socket differs from host to host. The image is distroless and has no shell.
+
+### Hardened setup
+
+`docker-compose.hardened.yml` puts [docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy) between dockpulse and Docker. To install it instead of the default file:
+
+```sh
+mkdir dockpulse && cd dockpulse
+curl -fsSL https://raw.githubusercontent.com/sudaban/dockpulse/main/docker-compose.hardened.yml -o docker-compose.yml
+docker compose up -d
+```
+
+- dockpulse has no access to the socket. It runs as an unprivileged user with a read-only filesystem and no capabilities.
+- The proxy rejects every request that would change something, such as starting, stopping, creating or deleting containers. It is reachable only from dockpulse, over an internal network.
+- The proxy does not limit what can be read about containers. That includes their environment variables, logs and files, so a compromised dockpulse could still read secrets.
+- The proxy itself still holds the socket, and uses about 40 MiB of memory.
+
+If you already run the default setup, hand the existing data over to the unprivileged user before switching:
+
+```sh
+docker compose down
+docker run --rm -v dockpulse_dockpulse-data:/data alpine chown -R 65532:65532 /data
+```
 
 ## Development
 
