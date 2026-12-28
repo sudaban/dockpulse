@@ -8,15 +8,15 @@ It is meant for one machine: a home server, a VPS, a small production box. If yo
 
 ## Quick start
 
-You need Docker with Compose on Linux.
+You need Docker with Compose on Linux, on amd64 or arm64.
 
 ```sh
-git clone https://github.com/sudaban/dockpulse.git
-cd dockpulse
-docker compose up --build -d
+mkdir dockpulse && cd dockpulse
+curl -fsSLO https://raw.githubusercontent.com/sudaban/dockpulse/main/docker-compose.yml
+docker compose up -d
 ```
 
-The first build compiles everything from source and takes a few minutes. Then:
+Give it a few seconds, then:
 
 ```sh
 curl http://127.0.0.1:8080/api/containers
@@ -24,6 +24,8 @@ curl http://127.0.0.1:8080/api/anomalies
 ```
 
 Every container on the host is picked up automatically, including stopped ones and dockpulse itself.
+
+To update, run `docker compose pull && docker compose up -d`. Metrics live in a named volume and survive the update.
 
 ## What it detects
 
@@ -125,6 +127,8 @@ DOCKPULSE_DB_PATH=./dockpulse.db cargo run
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
+
+To build the image from a checkout instead of pulling it, run `docker compose up --build -d`.
 
 Outside Compose, dockpulse listens on all interfaces. The tests don't need Docker.
 
