@@ -1,10 +1,15 @@
 # dockpulse
 
-dockpulse watches the containers on a Docker host, keeps a week of metrics in SQLite, and flags the ones that are misbehaving. It is a single Rust binary with an HTTP API. There is nothing to configure and no agent, time-series database or message broker to run next to it.
+dockpulse watches the containers on a Docker host, keeps a week of metrics in SQLite, and flags the ones that are misbehaving. It is a single Rust binary with a built-in web page and an HTTP API. There is nothing to configure and no agent, time-series database or message broker to run next to it.
 
 It is meant for one machine: a home server, a VPS, a small production box. If you already run Prometheus and Grafana, you probably don't need it.
 
-> **Status:** early. Collection, anomaly detection and the API work. There is no web UI and there are no notifications yet, so for now you read results over HTTP or from the logs.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img src="docs/screenshot-light.png" alt="The dockpulse page: open problems at the top, then one row per container with a CPU trace on a shared time axis">
+</picture>
+
+> **Status:** early. There are no notifications yet, so you have to look at the page, the API or the logs.
 
 ## Quick start
 
@@ -16,16 +21,19 @@ curl -fsSLO https://raw.githubusercontent.com/sudaban/dockpulse/main/docker-comp
 docker compose up -d
 ```
 
-Give it a few seconds, then:
-
-```sh
-curl http://127.0.0.1:8080/api/containers
-curl http://127.0.0.1:8080/api/anomalies
-```
+Open <http://127.0.0.1:8080>. The first data arrives within a few seconds.
 
 Every container on the host is picked up automatically, including stopped ones and dockpulse itself.
 
 To update, run `docker compose pull && docker compose up -d`. Metrics live in a named volume and survive the update.
+
+## The web page
+
+Containers with open anomalies come first, and the anomaly is shaded on the trace where it happened. All traces share one time axis: point at a moment and every row shows its readings from that moment, which helps when one container's trouble is caused by another.
+
+Click a container for its CPU, memory and network charts. The page covers the last 15 minutes or the last hour. Older samples are in the API.
+
+Everything is served from the binary. The page loads nothing from other hosts.
 
 ## What it detects
 
@@ -114,7 +122,7 @@ CPU and memory come from one 40-second run on WSL2, read from the container's cg
 
 **Access to the Docker socket is close to root access on the host.** The Compose file mounts it with `:ro`, but that only protects the socket file. It does not stop a process from sending write requests to the Docker API. dockpulse only makes read calls: list, inspect and stats. If you want that enforced, put a filtering socket proxy in between.
 
-The API has no authentication. Compose publishes it on `127.0.0.1` only. Put a reverse proxy with authentication in front of it before exposing it any further.
+The page and the API have no authentication. Compose publishes it on `127.0.0.1` only. Put a reverse proxy with authentication in front of it before exposing it any further.
 
 The process runs as root inside its container because the group that owns the Docker socket differs from host to host. The image is distroless and has no shell.
 
@@ -138,6 +146,7 @@ Outside Compose, dockpulse listens on all interfaces. The tests don't need Docke
 | `src/detector.rs` | Anomaly rules, with no Docker or SQLite calls, so they can be tested on simulated time |
 | `src/storage.rs` | SQLite schema, migrations, queries and retention |
 | `src/api.rs` | HTTP routes and the event stream |
+| `src/ui.rs`, `src/ui/` | The web page, in plain HTML, CSS and JavaScript with no build step |
 
 ## License
 
