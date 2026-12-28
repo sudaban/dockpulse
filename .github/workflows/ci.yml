@@ -58,3 +58,31 @@ jobs:
       - run: curl --silent --fail http://127.0.0.1:8080/api/containers | grep '"state":"running"'
       - if: failure()
         run: docker compose logs
+
+  hardened:
+    name: Hardened setup smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      COMPOSE_FILE: docker-compose.hardened.yml
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: docker compose --file docker-compose.yml build
+      - run: docker compose up --detach
+      - name: Wait for the first collection
+        run: |
+          for _ in $(seq 30); do
+            if curl --silent --fail http://127.0.0.1:8080/api/health | grep '"status":"ok"'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Check that the proxy rejects writes
+        run: |
+          status=$(docker run --rm --network dockpulse_socket curlimages/curl:8.17.0 --silent --output /dev/null --write-out '%{http_code}' --request POST http://socket-proxy:2375/containers/dockpulse-dockpulse-1/stop)
+          test "$status" = 403
+      - if: failure()
+        run: docker compose logs
