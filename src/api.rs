@@ -10,6 +10,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{Path, Query, State, rejection::QueryRejection},
+    http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
     routing::get,
 };
@@ -47,6 +48,12 @@ pub struct ApiState {
 struct Health {
     status: &'static str,
     last_collection_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthQuery {
+    #[serde(default)]
+    strict: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,15 +128,25 @@ pub fn router(state: ApiState) -> Router {
         .with_state(state)
 }
 
-async fn health(State(state): State<ApiState>) -> Result<Json<Health>, AppError> {
+async fn health(
+    State(state): State<ApiState>,
+    query: Result<Query<HealthQuery>, QueryRejection>,
+) -> Result<(StatusCode, Json<Health>), AppError> {
+    let query = accept_query(query)?;
     state.storage.ping().await?;
     let last_collection = state.last_collection.load(Ordering::Relaxed);
     let tolerance = state.poll_interval * STALE_AFTER_MISSED_ROUNDS + COLLECTION_GRACE;
     let is_fresh = now_millis() - last_collection <= tolerance.as_millis() as i64;
-    Ok(Json(Health {
+    let http_status = if query.strict && !is_fresh {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    let health = Health {
         status: if is_fresh { "ok" } else { "degraded" },
         last_collection_at: (last_collection > 0).then_some(last_collection),
-    }))
+    };
+    Ok((http_status, Json(health)))
 }
 
 async fn list_containers(
@@ -232,6 +249,7 @@ mod tests {
     struct TestServer {
         address: SocketAddr,
         storage: Storage,
+        last_collection: Arc<AtomicI64>,
         rounds: broadcast::Sender<Arc<CollectionRound>>,
         anomalies: broadcast::Sender<Arc<AnomalyRecord>>,
         shutdown: watch::Sender<bool>,
@@ -243,12 +261,13 @@ mod tests {
         storage.record_round(round_at(2), vec![]).await.unwrap();
         let (rounds, _) = broadcast::channel(4);
         let (anomalies, _) = broadcast::channel(4);
+        let last_collection = Arc::new(AtomicI64::new(0));
         let (shutdown, shutdown_receiver) = watch::channel(false);
         let app = router(ApiState {
             storage: storage.clone(),
             rounds: rounds.clone(),
             anomalies: anomalies.clone(),
-            last_collection: Arc::new(AtomicI64::new(0)),
+            last_collection: Arc::clone(&last_collection),
             poll_interval: Duration::from_secs(5),
             shutdown: shutdown_receiver,
         });
@@ -258,6 +277,7 @@ mod tests {
         TestServer {
             address,
             storage,
+            last_collection,
             rounds,
             anomalies,
             shutdown,
@@ -297,6 +317,28 @@ mod tests {
         let metrics = request(server.address, metrics_path).await;
         assert!(metrics.contains(r#""collected_at":2"#));
         assert!(!metrics.contains(r#""collected_at":1"#));
+    }
+
+    #[tokio::test]
+    async fn strict_health_fails_only_when_degraded() {
+        let server = start_server().await;
+        let fetch = |query: &str| request(server.address, format!("/api/health{query}"));
+        for (query, status) in [("", 200), ("?strict=false", 200), ("?strict=true", 503)] {
+            let response = fetch(query).await;
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{query}"
+            );
+            assert!(response.contains(r#""status":"degraded""#), "{query}");
+        }
+        assert!(fetch("?strict=maybe").await.starts_with("HTTP/1.1 400"));
+
+        server
+            .last_collection
+            .store(now_millis(), Ordering::Relaxed);
+        let healthy = fetch("?strict=true").await;
+        assert!(healthy.starts_with("HTTP/1.1 200"));
+        assert!(healthy.contains(r#""status":"ok""#));
     }
 
     #[tokio::test]
