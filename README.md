@@ -1,5 +1,9 @@
 # dockpulse
 
+[![CI](https://github.com/sudaban/dockpulse/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sudaban/dockpulse/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/github/v/tag/sudaban/dockpulse?label=version)](https://github.com/sudaban/dockpulse/tags)
+[![License: MIT](https://img.shields.io/github/license/sudaban/dockpulse)](LICENSE)
+
 dockpulse watches the containers on a Docker host, keeps a week of metrics in SQLite, and tells you when one is misbehaving. It is a single Rust binary with a built-in web page and an HTTP API. There is nothing to configure and no agent, time-series database or message broker to run next to it.
 
 It is meant for one machine: a home server, a VPS, a small production box. If you already run Prometheus and Grafana, you probably don't need it.
@@ -103,7 +107,7 @@ All timestamps are Unix epoch milliseconds in UTC. Rejected requests return `{"e
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/health` | `ok`, or `degraded` when collection has stalled. The HTTP status is 200 in both cases |
+| `GET /api/health` | `ok`, or `degraded` when collection has stalled. The HTTP status is 200 in both cases. With `?strict=true`, `degraded` returns 503, for uptime monitors that only look at the status |
 | `GET /api/containers` | Known containers with state, image and restart count |
 | `GET /api/containers/{id}/metrics` | CPU, memory, network and restart samples, oldest first |
 | `GET /api/anomalies` | Anomalies, newest first |
@@ -140,12 +144,12 @@ Measured with 13 running containers (11 idle ones and two dockpulse instances), 
 
 | | |
 |---|---|
-| CPU | 0.17% of one core |
-| Memory | 8.1 MiB |
-| Image size | 58 MB |
+| CPU | 0.26% of one core |
+| Memory | 6.0 MiB |
+| Image size | 20 MB |
 | Disk | about 8 MB per running container at 7 days of retention |
 
-CPU and memory come from one 40-second run on WSL2, read from the container's cgroup. Disk is measured on a generated database with a full week of samples. Expect CPU to grow with the number of containers, since each one costs up to two Docker API calls per collection.
+CPU and memory come from one 40-second run on WSL2, read from the container's cgroup; the higher of the two instances is shown. The image size is for amd64. Disk is measured on a generated database with a full week of samples. Expect CPU to grow with the number of containers, since each one costs up to two Docker API calls per collection.
 
 ## Security
 
@@ -199,6 +203,13 @@ Outside Compose, dockpulse listens on all interfaces. The tests don't need Docke
 | `src/notifier.rs` | Webhook messages, formats and retries |
 | `src/api.rs` | HTTP routes and the event stream |
 | `src/ui.rs`, `src/ui/` | The web page, in plain HTML, CSS and JavaScript with no build step |
+
+## Roadmap
+
+- Configurable anomaly thresholds
+- Charts for the last 24 hours and 7 days
+- A Telegram format for notifications
+- Optional basic authentication for the page and the API
 
 ## License
 
