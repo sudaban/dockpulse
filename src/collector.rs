@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    error::Error,
     future::Future,
     sync::{
         Arc,
@@ -9,7 +10,7 @@ use std::{
 };
 
 use bollard::{
-    Docker,
+    API_DEFAULT_VERSION, Docker,
     models::{
         ContainerInspectResponse, ContainerMemoryStats, ContainerStatsResponse, ContainerSummary,
     },
@@ -24,6 +25,7 @@ use tokio::{
 };
 
 use crate::{
+    config::DockerHost,
     detector::{Detector, ExitStatus, HISTORY_WINDOW_MILLIS},
     error::AppError,
     storage::{
@@ -32,6 +34,7 @@ use crate::{
 };
 
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(10);
+const DOCKER_CLIENT_TIMEOUT_SECS: u64 = 60;
 const CONCURRENT_CONTAINERS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,13 +62,19 @@ pub struct Collector {
 
 impl Collector {
     pub async fn connect(
+        docker_host: &DockerHost,
         storage: Storage,
         rounds: broadcast::Sender<Arc<CollectionRound>>,
         anomalies: broadcast::Sender<Arc<AnomalyRecord>>,
         last_collection: Arc<AtomicI64>,
     ) -> Result<Self, AppError> {
-        let client = Docker::connect_with_unix_defaults()?;
-        let docker = with_timeout(client.negotiate_version()).await?;
+        let docker =
+            open_client(docker_host)
+                .await
+                .map_err(|error| AppError::DockerUnreachable {
+                    host: docker_host.to_string(),
+                    reason: describe_error(&error),
+                })?;
         Ok(Self {
             docker,
             storage,
@@ -170,6 +179,31 @@ fn log_transition(anomaly: &AnomalyRecord) {
     } else {
         tracing::warn!(container, kind, "anomaly detected: {message}");
     }
+}
+
+async fn open_client(docker_host: &DockerHost) -> Result<Docker, AppError> {
+    let client = match docker_host {
+        DockerHost::Unix(path) => {
+            Docker::connect_with_unix(path, DOCKER_CLIENT_TIMEOUT_SECS, API_DEFAULT_VERSION)
+        }
+        DockerHost::Tcp(address) => {
+            Docker::connect_with_http(address, DOCKER_CLIENT_TIMEOUT_SECS, API_DEFAULT_VERSION)
+        }
+    }?;
+    with_timeout(client.negotiate_version()).await
+}
+
+fn describe_error(error: &dyn Error) -> String {
+    let mut description = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_description = cause.to_string();
+        if !description.contains(&cause_description) {
+            description = format!("{description}: {cause_description}");
+        }
+        source = cause.source();
+    }
+    description
 }
 
 async fn with_timeout<T>(

@@ -59,6 +59,7 @@ async fn run() -> Result<(), AppError> {
     let last_collection = Arc::new(AtomicI64::new(0));
 
     let collector = Collector::connect(
+        &config.docker_host,
         storage.clone(),
         rounds.clone(),
         anomalies.clone(),
@@ -92,7 +93,7 @@ async fn run() -> Result<(), AppError> {
         shutdown,
     })
     .merge(ui::router());
-    tracing::info!(port = config.port, db_path = %config.db_path.display(), "dockpulse started");
+    tracing::info!(port = config.port, db_path = %config.db_path.display(), docker_host = %config.docker_host, "dockpulse started");
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             tokio::select! {

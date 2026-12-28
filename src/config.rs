@@ -1,15 +1,46 @@
-use std::{env, ops::RangeInclusive, path::PathBuf, time::Duration};
+use std::{env, fmt, ops::RangeInclusive, path::PathBuf, time::Duration};
 
 use crate::{error::AppError, notifier::Webhook};
 
 const DEFAULT_PORT: u64 = 8080;
 const DEFAULT_DB_PATH: &str = "/data/dockpulse.db";
+const DEFAULT_DOCKER_HOST: &str = "unix:///var/run/docker.sock";
 const DEFAULT_POLL_INTERVAL_SECS: u64 = 5;
 const DEFAULT_RETENTION_DAYS: u64 = 7;
 const SECONDS_PER_DAY: u64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockerHost {
+    Unix(String),
+    Tcp(String),
+}
+
+impl DockerHost {
+    fn parse(address: &str) -> Option<Self> {
+        let (scheme, location) = address.split_once("://")?;
+        let location = location.trim_end_matches('/');
+        match scheme {
+            "unix" if location.starts_with('/') => Some(Self::Unix(location.to_owned())),
+            "tcp" | "http" if !location.is_empty() && !location.contains('/') => {
+                Some(Self::Tcp(location.to_owned()))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for DockerHost {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unix(path) => write!(formatter, "unix://{path}"),
+            Self::Tcp(address) => write!(formatter, "tcp://{address}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    pub docker_host: DockerHost,
     pub port: u16,
     pub db_path: PathBuf,
     pub poll_interval: Duration,
@@ -39,6 +70,14 @@ impl Config {
         let db_path = lookup("DOCKPULSE_DB_PATH")
             .filter(|path| !path.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_DB_PATH.to_owned());
+        let docker_address = lookup("DOCKER_HOST")
+            .filter(|address| !address.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_DOCKER_HOST.to_owned());
+        let docker_host = DockerHost::parse(docker_address.trim()).ok_or_else(|| {
+            AppError::Config(format!(
+                "DOCKER_HOST must look like {DEFAULT_DOCKER_HOST} or tcp://host:2375, got {docker_address:?}"
+            ))
+        })?;
         let webhook = lookup("DOCKPULSE_WEBHOOK_URL")
             .filter(|address| !address.trim().is_empty())
             .map(|address| Webhook::parse(address.trim()))
@@ -46,6 +85,7 @@ impl Config {
             .map_err(|problem| AppError::Config(format!("DOCKPULSE_WEBHOOK_URL {problem}")))?;
 
         Ok(Self {
+            docker_host,
             port: port as u16,
             db_path: PathBuf::from(db_path),
             poll_interval: Duration::from_secs(poll_interval_secs),
@@ -93,6 +133,7 @@ mod tests {
         assert_eq!(config.poll_interval, Duration::from_secs(5));
         assert_eq!(config.retention, Duration::from_secs(7 * 86_400));
         assert_eq!(config.webhook, None);
+        assert_eq!(config.docker_host.to_string(), DEFAULT_DOCKER_HOST);
     }
 
     #[test]
@@ -112,6 +153,22 @@ mod tests {
         let error = config_with("DOCKPULSE_WEBHOOK_URL", "htps://example.org/secret").unwrap_err();
         assert!(error.to_string().contains("DOCKPULSE_WEBHOOK_URL"));
         assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn reads_docker_host() {
+        let docker_host = |address| Some(config_with("DOCKER_HOST", address).ok()?.docker_host);
+        assert_eq!(
+            docker_host("tcp://proxy:2375"),
+            Some(DockerHost::Tcp("proxy:2375".to_owned()))
+        );
+        assert_eq!(
+            docker_host("unix:///run/user/1000/docker.sock"),
+            Some(DockerHost::Unix("/run/user/1000/docker.sock".to_owned()))
+        );
+        for address in ["ssh://host", "proxy:2375", "tcp://", "unix://relative"] {
+            assert_eq!(docker_host(address), None, "{address}");
+        }
     }
 
     #[test]

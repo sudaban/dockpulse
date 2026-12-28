@@ -20,6 +20,8 @@ pub enum AppError {
     Docker(#[from] bollard::errors::Error),
     #[error("could not set up notifications: {0}")]
     NotificationClient(String),
+    #[error("cannot reach Docker at {host}: {reason}")]
+    DockerUnreachable { host: String, reason: String },
     #[error("docker did not respond in time")]
     DockerTimeout,
     #[error("io error: {0}")]
