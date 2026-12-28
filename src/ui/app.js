@@ -12,6 +12,7 @@ const SEVERITY_SHAPES = {
   critical: "M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0ZM7 4h2v5H7V4Zm0 6.5h2v2H7v-2Z",
   warning: "M8 1 16 15H0L8 1ZM7 6v4h2V6H7Zm0 5v2h2v-2H7Z",
 };
+const SEVERITY_RANK = { critical: 0, warning: 1 };
 const STATE_LABELS = {
   running: "Running",
   paused: "Paused",
@@ -236,7 +237,8 @@ function visibleSample(container) {
     return sampleAt(container, state.cursor);
   }
   const last = container.samples.at(-1);
-  return last && !hasExited(container) ? last : null;
+  const isCurrent = last && last.time >= state.latest;
+  return isCurrent && !hasExited(container) ? last : null;
 }
 
 async function fetchJson(path) {
@@ -391,12 +393,11 @@ async function checkHealth() {
 }
 
 function openAnomalies() {
-  const rank = { critical: 0, warning: 1 };
   return [...state.anomalies.values()]
     .filter((anomaly) => anomaly.resolved_at === null)
     .sort(
       (left, right) =>
-        rank[left.severity] - rank[right.severity] || right.started_at - left.started_at,
+        SEVERITY_RANK[left.severity] - SEVERITY_RANK[right.severity] || right.started_at - left.started_at,
     );
 }
 
@@ -694,13 +695,11 @@ function renderReadings(container) {
 }
 
 function orderedContainers() {
-  const troubled = new Set(openAnomalies().map((anomaly) => anomaly.container_id));
-  const rank = (container) => {
-    if (troubled.has(container.id)) {
-      return 0;
-    }
-    return hasExited(container) ? 2 : 1;
-  };
+  const severities = new Map();
+  for (const { container_id: id, severity } of openAnomalies()) {
+    severities.set(id, Math.min(SEVERITY_RANK[severity], severities.get(id) ?? Infinity));
+  }
+  const rank = (container) => severities.get(container.id) ?? (hasExited(container) ? 3 : 2);
   return [...state.containers.values()].sort(
     (left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name, "en", { numeric: true }),
   );
