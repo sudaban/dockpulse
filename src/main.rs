@@ -1,11 +1,12 @@
 mod config;
 mod error;
+mod storage;
 
 use std::process::ExitCode;
 
 use tracing_subscriber::EnvFilter;
 
-use crate::{config::Config, error::AppError};
+use crate::{config::Config, error::AppError, storage::Storage};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -23,5 +24,6 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), AppError> {
     let config = Config::from_env()?;
     tracing::info!(?config, "configuration loaded");
+    Storage::open(&config.db_path)?;
     Ok(())
 }
